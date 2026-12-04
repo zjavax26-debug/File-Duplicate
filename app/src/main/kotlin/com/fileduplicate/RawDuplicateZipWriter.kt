@@ -2,7 +2,7 @@ package com.fileduplicate
 
 import java.io.BufferedOutputStream
 import java.io.Closeable
-import java.io.DeflaterOutputStream
+import java.util.zip.DeflaterOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.CRC32
