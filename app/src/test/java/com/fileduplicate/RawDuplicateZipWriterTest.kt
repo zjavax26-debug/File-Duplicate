@@ -25,14 +25,28 @@ class RawDuplicateZipWriterTest {
                 writer.finish()
             }
 
+            // Verify both physical central-directory records are present.
             ZipFile(archive).use { zip ->
                 val entries = Collections.list(zip.entries())
                 assertEquals(2, entries.size)
                 assertEquals("image.png", entries[0].name)
                 assertEquals("image.png", entries[1].name)
-                assertArrayEquals(first, zip.getInputStream(entries[0]).use { it.readBytes() })
-                assertArrayEquals(second, zip.getInputStream(entries[1]).use { it.readBytes() })
             }
+
+            // Read local records sequentially, as archive editors such as SLADE do.
+            val names = ArrayList<String>()
+            val contents = ArrayList<ByteArray>()
+            ZipInputStream(archive.inputStream()).use { input ->
+                while (true) {
+                    val entry = input.nextEntry ?: break
+                    names.add(entry.name)
+                    contents.add(input.readBytes())
+                    input.closeEntry()
+                }
+            }
+            assertEquals(listOf("image.png", "image.png"), names)
+            assertArrayEquals(first, contents[0])
+            assertArrayEquals(second, contents[1])
         } finally {
             archive.delete()
         }
