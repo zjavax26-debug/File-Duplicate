@@ -24,14 +24,18 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
     private data class PickedFile(val uri: Uri, val name: String)
 
+    // Keep selections between picker launches. Some Android file providers
+    // return only one URI even when EXTRA_ALLOW_MULTIPLE is requested.
     private val selectedFiles = ArrayList<PickedFile>()
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var selectionSummary: TextView
+    private lateinit var selectedFilesContainer: LinearLayout
     private lateinit var groupsContainer: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var selectButton: Button
+    private lateinit var clearButton: Button
     private lateinit var createButton: Button
     private lateinit var progressBar: ProgressBar
 
@@ -39,6 +43,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         buildInterface()
         refreshSelection()
+        statusText.text = "Tip: add files one at a time. Your previous selections will be kept."
     }
 
     override fun onDestroy() {
@@ -49,11 +54,16 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK || data == null) return
-
-        when (requestCode) {
-            REQUEST_PICK_FILES -> acceptPickedFiles(data)
-            REQUEST_CREATE_ZIP -> data.data?.let(::createArchive)
+        if (requestCode == REQUEST_PICK_FILES) {
+            if (resultCode == RESULT_OK && data != null) {
+                acceptPickedFiles(data)
+            } else {
+                statusText.text = "No new files were added. Your previous selection is unchanged."
+            }
+            return
+        }
+        if (requestCode == REQUEST_CREATE_ZIP && resultCode == RESULT_OK) {
+            data?.data?.let(::createArchive)
         }
     }
 
@@ -82,10 +92,21 @@ class MainActivity : Activity() {
         })
 
         selectButton = Button(this).apply {
-            text = "Select files"
+            text = "Add files"
             setOnClickListener { openFilePicker() }
         }
         content.addView(selectButton, matchWidth())
+
+        clearButton = Button(this).apply {
+            text = "Clear selection"
+            isEnabled = false
+            setOnClickListener {
+                selectedFiles.clear()
+                statusText.text = "Selection cleared."
+                refreshSelection()
+            }
+        }
+        content.addView(clearButton, matchWidth().apply { topMargin = dp(6) })
 
         selectionSummary = TextView(this).apply {
             textSize = 14f
@@ -95,11 +116,24 @@ class MainActivity : Activity() {
         content.addView(selectionSummary)
 
         content.addView(TextView(this).apply {
-            text = "Duplicate filename groups"
+            text = "Selected files"
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(Color.rgb(25, 31, 40))
             setPadding(0, dp(8), 0, dp(10))
+        })
+
+        selectedFilesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        content.addView(selectedFilesContainer, matchWidth())
+
+        content.addView(TextView(this).apply {
+            text = "Duplicate filename groups"
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.rgb(25, 31, 40))
+            setPadding(0, dp(16), 0, dp(10))
         })
 
         groupsContainer = LinearLayout(this).apply {
@@ -130,7 +164,7 @@ class MainActivity : Activity() {
         content.addView(statusText)
 
         content.addView(TextView(this).apply {
-            text = "Only exact filename matches are included. Every copy is written into the ZIP root with the original name; no extra folders or numbered suffixes are added."
+            text = "Add files repeatedly, including files from different folders. Only exact filename matches are included. Every copy is written into the ZIP root with its original name; no extra folders or numbered suffixes are added."
             textSize = 13f
             setTextColor(Color.rgb(105, 113, 124))
             setPadding(0, dp(14), 0, 0)
@@ -159,21 +193,28 @@ class MainActivity : Activity() {
     }
 
     private fun acceptPickedFiles(data: Intent) {
+        // Read both result forms: providers may return a single data URI,
+        // a ClipData collection, or both. LinkedHashSet removes URI repeats.
         val uris = LinkedHashSet<Uri>()
-        val clip = data.clipData
-        if (clip != null) {
+        data.data?.let(uris::add)
+        data.clipData?.let { clip ->
             for (index in 0 until clip.itemCount) {
                 clip.getItemAt(index).uri?.let(uris::add)
             }
-        } else {
-            data.data?.let(uris::add)
         }
 
-        selectedFiles.clear()
+        var addedCount = 0
+        var alreadySelectedCount = 0
         uris.forEach { uri ->
+            if (selectedFiles.any { it.uri == uri }) {
+                alreadySelectedCount++
+                return@forEach
+            }
+
             val name = displayName(uri)
             if (name.isNotBlank()) {
                 selectedFiles.add(PickedFile(uri, name))
+                addedCount++
                 try {
                     contentResolver.takePersistableUriPermission(
                         uri,
@@ -187,10 +228,12 @@ class MainActivity : Activity() {
             }
         }
 
-        statusText.text = if (selectedFiles.isEmpty()) {
-            "No files were selected."
-        } else {
-            "Selection ready. Review the duplicate groups below."
+        statusText.text = when {
+            addedCount > 0 -> {
+                "Added " + addedCount.toString() + " file(s). Tap Add files again to choose more; previous selections are kept."
+            }
+            alreadySelectedCount > 0 -> "Those file(s) are already in the selection."
+            else -> "No readable files were added."
         }
         refreshSelection()
     }
@@ -234,31 +277,50 @@ class MainActivity : Activity() {
             " duplicate groups  •  " + duplicateFileCount.toString() +
             " duplicate entries"
 
-        groupsContainer.removeAllViews()
-        if (groups.isEmpty()) {
-            groupsContainer.addView(TextView(this).apply {
-                text = if (selectedFiles.isEmpty()) {
-                    "Select multiple files to detect repeated filenames."
-                } else {
-                    "No duplicate filenames found. Select files that share an exact name."
-                }
-                textSize = 14f
-                setTextColor(Color.rgb(105, 113, 124))
-                setPadding(0, dp(4), 0, dp(8))
-            })
+        selectedFilesContainer.removeAllViews()
+        if (selectedFiles.isEmpty()) {
+            selectedFilesContainer.addView(infoText("No files added yet. Tap Add files to begin."))
         } else {
-            groups.forEach { (name, files) ->
-                groupsContainer.addView(TextView(this).apply {
-                    text = name + "   •   " + files.size.toString() + " copies"
-                    textSize = 15f
-                    setTextColor(Color.rgb(37, 47, 60))
-                    setPadding(dp(12), dp(12), dp(12), dp(12))
-                    setBackgroundColor(Color.WHITE)
-                }, matchWidth().apply { bottomMargin = dp(7) })
+            selectedFiles.forEachIndexed { index, file ->
+                selectedFilesContainer.addView(
+                    infoText((index + 1).toString() + ". " + file.name, Color.rgb(37, 47, 60)),
+                    matchWidth().apply { bottomMargin = dp(4) }
+                )
             }
         }
+
+        groupsContainer.removeAllViews()
+        if (groups.isEmpty()) {
+            groupsContainer.addView(
+                infoText(
+                    if (selectedFiles.isEmpty()) {
+                        "Add files to detect repeated filenames."
+                    } else {
+                        "No duplicate filenames found yet. Add another file with an exact matching name."
+                    }
+                )
+            )
+        } else {
+            groups.forEach { (name, files) ->
+                groupsContainer.addView(
+                    infoText(name + "   •   " + files.size.toString() + " copies", Color.rgb(37, 47, 60)),
+                    matchWidth().apply { bottomMargin = dp(7) }
+                )
+            }
+        }
+
+        clearButton.isEnabled = selectedFiles.isNotEmpty()
         createButton.isEnabled = groups.isNotEmpty()
     }
+
+    private fun infoText(value: String, color: Int = Color.rgb(105, 113, 124)) =
+        TextView(this).apply {
+            text = value
+            textSize = 14f
+            setTextColor(color)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            setBackgroundColor(Color.WHITE)
+        }
 
     private fun createArchive(outputUri: Uri) {
         val groups = duplicateGroups()
@@ -299,6 +361,7 @@ class MainActivity : Activity() {
 
     private fun setBusy(busy: Boolean) {
         selectButton.isEnabled = !busy
+        clearButton.isEnabled = !busy && selectedFiles.isNotEmpty()
         createButton.isEnabled = !busy && duplicateGroups().isNotEmpty()
         progressBar.visibility = if (busy) View.VISIBLE else View.GONE
     }
